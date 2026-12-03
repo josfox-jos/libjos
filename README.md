@@ -1,41 +1,26 @@
-# `libjos` — Official C99, CMake & Swift Package Manager SDK for `.jos` (`v2.5.0`)
+# `libjos` — C99, CMake & SwiftPM SDK for `.jos`
 
-Zero-dependency **ANSI C99 + CMake + SwiftPM (`JosSwift`)** kernel primitives for **`.jos` (JSON Operating System)** (`application/vnd.jos+json`).
+Zero-heap C99 primitives for SHA-256 and deterministic sealing of the fixed atom schema. The C ABI is not a complete JSON parser, generic JCS implementation or signature verifier. Cross-language parity is tested against pinned conformance vectors; it must not be inferred from self-verification.
 
-- **Zero heap allocations (`0 malloc`)**: Deterministic stack-only execution (`< 6 KB` stack) suitable for bare-metal firmware, embedded controllers, iOS/macOS native apps, and ultra-low-latency voice/IDE guardrails (`< 2 µs` per step).
-- **100% Cross-Language Parity**: Produces bit-for-bit identical RFC 8785 JCS + FIPS 180-4 SHA-256 `art_<64-hex>` digests across C99, Rust, Go, Python, JavaScript, and Swift.
-
-## Quick Start (C99 / Clang / GCC)
+## C99 quick start
 
 ```sh
-cc -O3 -Iinclude src/libjos.c examples/seal_demo.c -o seal_demo
+cc -std=c99 -O3 -Iinclude src/libjos.c examples/seal_demo.c -o seal_demo
+./seal_demo
 ```
 
-```c
-#include "libjos.h"
-#include <stdio.h>
+`jos_seal_atom_buf` returns the positive JSON byte count (excluding NUL) on success or -1 on failure. Legacy strings terminate at their first NUL. Use `jos_seal_atom_utf8` for length-delimited UTF-8, including embedded NUL and output size queries. No lossy conversion or Unicode normalization is performed. Names contain 1–128 Unicode scalar values; objectives contain 0–1000. The default document `meta.version` is independent of the library release.
 
-int main(void) {
-    char json_buf[1024];
-    char art_id[69];
-    if (jos_seal_atom_buf("voice-payment-guard", "max_mxn=500", json_buf, sizeof(json_buf), art_id) == 0) {
-        printf("Sealed crystal: %s\n", art_id);
-    }
-    return 0;
-}
-```
-
-## Quick Start (CMake)
+## CMake and SwiftPM
 
 ```sh
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
+swift test
 ```
 
-## Swift Package Manager (`Package.swift`)
-
-Add `https://github.com/josfox-jos/libjos.git` (`from: "2.5.0"`) to your Xcode project or `Package.swift` dependencies and `import JosSwift`.
+Swift consumers import `JosSwift` and call `Jos.sealAtom(name:objective:)`. The wrapper copies UTF-8 bytes and allocates a correctly sized output buffer. It does not verify signatures or authorize execution.
 
 ## Links
 
