@@ -48,17 +48,112 @@ void jos_sha256_hex(const uint8_t *data, size_t len, char out_hex[65]) {
   out_hex[64] = 0;
 }
 
-int jos_seal_atom_buf(const char *name, const char *objective, char *out_json, size_t cap, char out_art[69]) {
-  char pre[4096];
-  int n = snprintf(pre, sizeof(pre),
-    "{\"integrity\":{\"hash\":\"\",\"signature\":\"\"},\"intention\":{\"objective\":\"%s\"},\"jos\":{\"kind\":\"atom\",\"version\":\"2.0.0\"},\"meta\":{\"name\":\"%s\",\"version\":\"0.1.0\"}}",
-    objective, name);
-  if (n <= 0 || (size_t)n >= sizeof(pre)) return -1;
+/* Validate Unicode scalar values, reject overlongs, surrogates and > U+10FFFF. */
+static jos_status_t utf8_count(const uint8_t *s, size_t len, size_t *count) {
+  size_t i = 0, n = 0;
+  if (!s && len) return JOS_E_NULL;
+  while (i < len) {
+    uint8_t a = s[i++];
+    unsigned extra;
+    uint8_t lo = 0x80, hi = 0xbf;
+    if (a < 0x80) { n++; continue; }
+    if (a >= 0xc2 && a <= 0xdf) extra = 1;
+    else if (a >= 0xe0 && a <= 0xef) {
+      extra = 2;
+      if (a == 0xe0) lo = 0xa0;
+      if (a == 0xed) hi = 0x9f;
+    } else if (a >= 0xf0 && a <= 0xf4) {
+      extra = 3;
+      if (a == 0xf0) lo = 0x90;
+      if (a == 0xf4) hi = 0x8f;
+    } else return JOS_E_UTF8;
+    if (len - i < extra || s[i] < lo || s[i] > hi) return JOS_E_UTF8;
+    for (unsigned j = 1; j < extra; j++)
+      if (s[i+j] < 0x80 || s[i+j] > 0xbf) return JOS_E_UTF8;
+    i += extra;
+    n++;
+  }
+  *count = n;
+  return JOS_OK;
+}
+
+static size_t escaped_size(const uint8_t *s, size_t len) {
+  size_t n = 0;
+  for (size_t i = 0; i < len; i++) {
+    uint8_t c = s[i];
+    if (c == '"' || c == '\\' || c == 8 || c == 9 || c == 10 || c == 12 || c == 13) n += 2;
+    else if (c < 0x20) n += 6;
+    else n++;
+  }
+  return n;
+}
+
+static char *escape_into(char *out, const uint8_t *s, size_t len) {
+  static const char hex[] = "0123456789abcdef";
+  for (size_t i = 0; i < len; i++) {
+    uint8_t c = s[i];
+    char e = 0;
+    switch (c) {
+      case '"': e = '"'; break; case '\\': e = '\\'; break;
+      case 8: e = 'b'; break; case 9: e = 't'; break; case 10: e = 'n'; break;
+      case 12: e = 'f'; break; case 13: e = 'r'; break;
+    }
+    if (e) { *out++ = '\\'; *out++ = e; }
+    else if (c < 0x20) {
+      memcpy(out, "\\u00", 4); out += 4; *out++ = hex[c >> 4]; *out++ = hex[c & 15];
+    } else { memcpy(out, &c, 1); out++; }
+  }
+  return out;
+}
+
+jos_status_t jos_seal_atom_utf8(const uint8_t *name, size_t name_len,
+    const uint8_t *objective, size_t objective_len, char *out_json,
+    size_t cap, size_t *required, char out_art[69]) {
+  static const char prefix[] = "{\"integrity\":{\"hash\":\"";
+  static const char mid[] = "\",\"signature\":\"\"},\"intention\":{\"objective\":\"";
+  static const char meta[] = "\"},\"jos\":{\"kind\":\"atom\",\"version\":\"2.0.0\"},\"meta\":{\"name\":\"";
+  /* Document version is independent of library/package releases. */
+  static const char end[] = "\",\"version\":\"0.1.0\"}}";
+  size_t nc = 0, oc = 0;
+  jos_status_t rc;
+  if (required) *required = 0;
+  if (out_art) out_art[0] = 0;
+  if (out_json && cap) out_json[0] = 0;
+  if (!required || !out_art || (!out_json && cap) || (!name && name_len) || (!objective && objective_len)) return JOS_E_NULL;
+  /* At most 4 UTF-8 bytes per allowed scalar. Bounds also prevent overflow. */
+  if (name_len > 4u * JOS_MAX_NAME_SCALARS || objective_len > 4u * JOS_MAX_OBJECTIVE_SCALARS) return JOS_E_LIMIT;
+  rc = utf8_count(name, name_len, &nc); if (rc != JOS_OK) return rc;
+  rc = utf8_count(objective, objective_len, &oc); if (rc != JOS_OK) return rc;
+  if (nc == 0 || nc > JOS_MAX_NAME_SCALARS || oc > JOS_MAX_OBJECTIVE_SCALARS) return JOS_E_INVALID_SCHEMA;
+  size_t pre_len = sizeof(prefix)-1 + sizeof(mid)-1 + sizeof(meta)-1 + sizeof(end)-1
+      + escaped_size(name,name_len) + escaped_size(objective,objective_len);
+  /* 71 bytes = sha256: + lowercase digest. */
+  *required = pre_len + 71 + 1;
+  if (!out_json || cap < *required) return JOS_E_BUFFER_TOO_SMALL;
+  char *p = out_json;
+  memcpy(p,prefix,sizeof(prefix)-1); p += sizeof(prefix)-1;
+  memcpy(p,mid,sizeof(mid)-1); p += sizeof(mid)-1;
+  p = escape_into(p,objective,objective_len);
+  memcpy(p,meta,sizeof(meta)-1); p += sizeof(meta)-1;
+  p = escape_into(p,name,name_len);
+  memcpy(p,end,sizeof(end));
   char hex[65];
-  jos_sha256_hex((const uint8_t *)pre, (size_t)n, hex);
-  snprintf(out_art, 69, "art_%s", hex);
-  int m = snprintf(out_json, cap,
-    "{\"integrity\":{\"hash\":\"sha256:%s\"},\"intention\":{\"objective\":\"%s\"},\"jos\":{\"kind\":\"atom\",\"version\":\"2.0.0\"},\"meta\":{\"name\":\"%s\",\"version\":\"0.1.0\"}}",
-    hex, objective, name);
-  return (m > 0 && (size_t)m < cap) ? m : -1;
+  jos_sha256_hex((const uint8_t*)out_json,pre_len,hex);
+  p = out_json + sizeof(prefix)-1;
+  memmove(p+71,p,pre_len-(sizeof(prefix)-1)+1);
+  memcpy(p,"sha256:",7); memcpy(p+7,hex,64);
+  memcpy(out_art,"art_",4); memcpy(out_art+4,hex,65);
+  return JOS_OK;
+}
+
+int jos_seal_atom_buf(const char *name, const char *objective, char *out_json, size_t cap, char out_art[69]) {
+  size_t required = 0;
+  if (!name || !objective) {
+    if (out_json && cap) out_json[0] = 0;
+    if (out_art) out_art[0] = 0;
+    return -1;
+  }
+  jos_status_t rc = jos_seal_atom_utf8((const uint8_t*)name,strlen(name),
+      (const uint8_t*)objective,strlen(objective),out_json,cap,&required,out_art);
+  return rc == JOS_OK ? (int)(required-1) : -1;
 }
